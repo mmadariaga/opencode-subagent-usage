@@ -10,14 +10,15 @@
 //
 // The built-in Context widget reports only the session it is attached to, so
 // anything a subagent spends is invisible. This walks the child-session tree
-// (subagents and their own subagents) and shows the rolled-up spend above
-// the built-in sidebar content. The numbers are additive, not inclusive: Context is
+// (subagents and their own subagents), groups the usage by the invoking command
+// or by agent name (falling back to "otros"), and shows the breakdown above the
+// built-in sidebar content. The numbers are additive, not inclusive: Context is
 // this session, Subagents is everything it spawned.
 
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 import { jsx, jsxs } from "@opentui/solid/jsx-runtime"
-import { empty, trackUsage } from "./usage.js"
+import { empty, formatTokens, trackUsage } from "./usage.js"
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
@@ -44,31 +45,25 @@ function SubagentUsage(context, props) {
             },
             children: jsx("b", { children: "Subagents" }),
           }),
-          jsx("text", {
-            get fg() {
-              return context.theme.text.muted
-            },
+          jsx("box", {
             get children() {
-              const current = usage()
-              const plural = current.sessions === 1 ? "session" : "sessions"
-              const runningText = current.active > 0 ? ` · ${current.active} running` : ""
-              return `${current.sessions} ${plural}${runningText}`
-            },
-          }),
-          jsx("text", {
-            get fg() {
-              return context.theme.text.muted
-            },
-            get children() {
-              return `${money.format(usage().cost)} spent`
-            },
-          }),
-          jsx("text", {
-            get fg() {
-              return context.theme.text.muted
-            },
-            get children() {
-              return `${usage().tokens.toLocaleString()} tokens`
+              return usage().groups.flatMap((group) => {
+                const cost = group.cost > 0 ? ` ${money.format(group.cost)}` : ""
+                return [
+                  jsx("text", {
+                    get fg() {
+                      return context.theme.text.muted
+                    },
+                    children: `${group.sessions} ${group.name}`,
+                  }),
+                  jsx("text", {
+                    get fg() {
+                      return context.theme.text.muted
+                    },
+                    children: `  ↓${formatTokens(group.read)} ↑${formatTokens(group.write)}${cost}`,
+                  }),
+                ]
+              })
             },
           }),
         ],

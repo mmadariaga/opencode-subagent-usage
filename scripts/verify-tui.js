@@ -15,6 +15,7 @@ const context = {
     return {
       data: parentID === "root" ? [{
         id: "child",
+        agent: "explore",
         cost,
         tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
       }] : [],
@@ -42,19 +43,20 @@ const view = await testRender(() => claim.render({ get sessionID() { return sess
   width: 40, height: 10,
 })
 try {
-  const frame = await view.waitForFrame((text) => text.includes("$1.25 spent"))
+  const frame = await view.waitForFrame((text) => text.includes("$1.25"))
   assert.match(frame, /Subagents/)
-  assert.match(frame, /1 session · 1 running/)
-  assert.match(frame, /15 tokens/)
+  assert.match(frame, /1 explore/)
+  assert.match(frame, /  ↓5 t ↑10 t \$1\.25/)
+  assert.doesNotMatch(frame, /running/)
   cost = 2.50
   status = "idle"
   listeners.get("session.usage.updated")()
-  const updated = await view.waitForFrame((text) => text.includes("$2.50 spent"))
+  const updated = await view.waitForFrame((text) => text.includes("$2.50"))
   assert.doesNotMatch(updated, /running/)
   setSessionID("empty")
   await view.waitForFrame((text) => !text.includes("Subagents"))
   setSessionID("root")
-  await view.waitForFrame((text) => text.includes("$2.50 spent"))
+  await view.waitForFrame((text) => text.includes("$2.50"))
 } finally {
   view.renderer.destroy()
   cleanup()
