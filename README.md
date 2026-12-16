@@ -21,18 +21,21 @@ number you see can be a small fraction of what was actually billed.
 
 ```
 Subagents                  <- this plugin
-42 sessions · 3 running
-$3.80 spent
-188,204,551 tokens
+10 sai-explore
+  ↓19.9 M/t ↑183 k/t $1.25
+8 budget-explorer
+  ↓3.4 M/t ↑80 k/t
+1 otros
+  ↓500 k/t ↑12 k/t
 Context                    <- built-in
 96,410 tokens
 48% used
 $0.90 spent
 ```
 
-In that example the session's real total was about $4.70. The built-in sidebar
-showed $0.90 on its own. Real numbers vary with how much a workflow fans out;
-the point is that the difference is invisible without this.
+In that example the session's real total was about $1.25 more than Context.
+Real numbers vary with how much a workflow fans out; the point is that the
+difference is invisible without this.
 
 ## Install
 
@@ -62,13 +65,32 @@ version `0.1.1` if you still run OpenCode V1.
 
 ## What it shows
 
-- **sessions** - number of child sessions, counted recursively (subagents and
-  any subagents they spawned). The line reads `N running` when one or more
-  children are currently busy.
-- **spent** - summed `cost` across all of those child sessions.
-- **tokens** - summed input, output, reasoning, and cache read/write tokens.
+Usage is grouped into two lines per subcommand or agent:
 
-The block hides itself when a session has no subagents.
+```text
+<sessions> <name>
+  ↓<read> ↑<write> [$cost]
+```
+
+- **command groups** - child sessions created during an invoked slash command
+  are grouped under that command's name (for example `10 sai-explore`).
+  Commands are detected from `command.executed` events and from user-message
+  command envelopes/metadata; the command name is resolved against the
+  location's available commands.
+- **agent groups** - when no command applies, child sessions are grouped by
+  their `agent` name (or an `@agent subagent` title). Sessions with nothing
+  identifying them go to `otros`.
+- **sessions** - number of child sessions in the group, counted recursively
+  (subagents and any subagents they spawned).
+- **read** (`↓`) - summed input plus cache read tokens.
+- **write** (`↑`) - summed output, reasoning, and cache write tokens.
+- **spent** - summed `cost` of the group, appended to the second line only
+  when it is not `$0.00`.
+- **tokens** - formatted compactly: thousands as `k/t`, millions as `M/t`,
+  and raw tokens as `t`. Arrows stay attached to their value.
+
+Groups are ordered by cost, then tokens, then name. The block hides itself when
+a session has no subagents.
 
 The figures are **additive with Context, not inclusive**. Context is the session
 you are viewing; Subagents is everything it spawned. Add them for the true
@@ -80,12 +102,14 @@ token number can look much larger than the raw conversation size.
 
 ## How it works
 
-For the session currently displayed in the sidebar, it calls
-`client.session.list({ parentID: sessionID })`, follows every pagination cursor,
-sums each child's `cost` and `tokens`, then recurses into each child. Data
-refreshes every 2 seconds and on V2 `session.created`, `session.deleted`,
-`session.usage.updated`, and `session.status.updated` events. A `seen` set guards
-against cycles and double counting.
+For the session currently displayed in the sidebar, it reads the session's user
+messages (and listens for `command.executed`) to locate command invocations,
+then calls `client.session.list({ parentID: sessionID })`, follows every
+pagination cursor, sums each child's `cost` and `tokens` into its command or
+agent group, then recurses into each child. Data refreshes every 2 seconds and
+on V2 `session.created`, `session.deleted`, `session.usage.updated`, and
+`session.status.updated` events. A `seen` set guards against cycles and double
+counting.
 
 No network calls are made beyond OpenCode's own API client, using the connected
 server (local or remote). Nothing is written to disk by this plugin, and no
@@ -136,10 +160,11 @@ npm test
 npm run test:tui # requires Bun >= 1.3; renders with OpenTUI's test renderer
 ```
 
-Tests cover paginated recursive totals, cycle protection, V2 event refreshes,
-polling, API failures, session-switch races, and cleanup. The TUI smoke test
-also checks the package entrypoint, real rendering, reactive session switching,
-and component cleanup.
+Tests cover paginated recursive totals, grouping by command/agent/`otros`,
+command-envelope parsing, token formatting, cycle protection, V2 event
+refreshes, polling, API failures, session-switch races, and cleanup. The TUI
+smoke test also checks the package entrypoint, real rendering, reactive session
+switching, and component cleanup.
 
 The Subagents figures are descendants of the session being viewed. To see a
 subagent's spend here, view its parent session; a child with no subagents of its
