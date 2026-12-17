@@ -30,8 +30,8 @@ number you see can be a small fraction of what was actually billed.
 
 ```
 Main agent                 <- this plugin
-sai-build
-↓8.7M ↑142.5k - 96 min
+sai-build - 96 min
+↓8.7M ↑142.5k
 
 Subagents                  <- this plugin
 8 budget-explorer - 3 min
@@ -82,13 +82,14 @@ Two blocks are shown. **Main agent** is the session being viewed:
 
 ```text
 Main agent
-[<command>]
-↓<read> ↑<write> - [<time> min]
+[<command> - ] [<time> min]
+↓<read> ↑<write>
 ```
 
 - **command** - the slash command invoked most recently in the session, resolved
-  against the location's available commands. Its line is left out when the
-  session has run none.
+  against the location's available commands. It shares its line with the
+  running time, like a subagent's name; when the session has run none, the line
+  shows the time alone.
 - **read** (`↓`) - the session's own input plus cache read tokens.
 - **write** (`↑`) - the session's own output, reasoning, and cache write tokens.
 - **time** - minutes between the session's first and last message, in whole

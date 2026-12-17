@@ -53,21 +53,23 @@ function SubagentUsage(context, props) {
               jsx("box", {
                 get children() {
                   const main = usage().main
-                  const time = formatMinutes(main.minutes)
+                  // Like a subagent's name line: the command, then the running
+                  // time, which stands alone when the session ran no command.
+                  const facts = [main.command, formatMinutes(main.minutes)].filter(Boolean)
                   return [
-                    ...(main.command
+                    ...(facts.length
                       ? [jsx("text", {
                           get fg() {
                             return context.theme.text.muted
                           },
-                          children: `${main.command}`,
+                          children: facts.join(" - "),
                         })]
                       : []),
                     jsx("text", {
                       get fg() {
                         return context.theme.text.muted
                       },
-                      children: `↓${formatTokens(main.read)} ↑${formatTokens(main.write)}${time ? ` - ${time}` : ""}`,
+                      children: `↓${formatTokens(main.read)} ↑${formatTokens(main.write)}`,
                     }),
                   ]
                 },

@@ -64,19 +64,22 @@ try {
   const lines = frame.split("\n").map((line) => line.trimEnd())
   assert.deepEqual(lines.slice(0, 6), [
     "Main agent",
-    "↓10 ↑4 - 13 min",
+    "13 min",
+    "↓10 ↑4",
     "",
     "Subagents",
     "1 explore - 13 min",
-    "  96.4k ↓5 ↑10 - $1.25",
   ])
-  // A command executed in the session adds the main agent's command line.
+  assert.equal(lines[6], "  96.4k ↓5 ↑10 - $1.25")
+  // A command executed in the session joins the running time on the main
+  // agent's line, as a subagent's name carries its own running time.
   listeners.get("command.executed")({ created: 2000, data: { name: "explore", sessionID: "root" } })
-  const commanded = await view.waitForFrame((text) => text.split("\n").some((line) => line.trim() === "explore"))
+  // The subagent line reads "1 explore - 13 min" too, so wait for the exact line.
+  const commanded = await view.waitForFrame((text) => text.split("\n").some((line) => line.trim() === "explore - 13 min"))
   assert.deepEqual(commanded.split("\n").map((line) => line.trimEnd()).slice(0, 4), [
     "Main agent",
-    "explore",
-    "↓10 ↑4 - 13 min",
+    "explore - 13 min",
+    "↓10 ↑4",
     "",
   ])
   assert.doesNotMatch(frame, /running/)
