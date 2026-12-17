@@ -3,8 +3,12 @@ import { test } from "node:test"
 import {
   classifierFor,
   commandWindowsFromMessages,
+  describeSession,
   empty,
+  formatContext,
+  formatMinutes,
   formatTokens,
+  perSession,
   POLL_MS,
   resolveCommandName,
   trackUsage,
@@ -19,6 +23,8 @@ const child = (id, cost = 1, extra = {}) => ({
   tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
   ...extra,
 })
+// Nothing is known about a subagent's messages unless a test provides them.
+const unknown = { context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0 }
 
 test("walk includes every page and descendant, excluding the parent, grouped by agent", async () => {
   const calls = []
@@ -40,11 +46,42 @@ test("walk includes every page and descendant, excluding the parent, grouped by 
     sessions: 3,
     active: 1,
     groups: [
-      { name: "explore", cost: 3, tokens: 30, sessions: 2, active: 0, read: 10, write: 20 },
-      { name: "budget-explorer", cost: 3, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
+      { name: "explore", cost: 3, tokens: 30, sessions: 2, active: 0, read: 10, write: 20, ...unknown },
+      { name: "budget-explorer", cost: 3, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
     ],
   })
   assert.ok(calls.some((input) => input.parentID === "root" && input.cursor === "next"))
+})
+
+test("walk sums context and running time per group and shares every figure per subagent", async () => {
+  const client = { session: { async list({ parentID }) {
+    return parentID === "root" ? page([
+      child("a", 1, { agent: "explore" }),
+      child("b", 2, { agent: "explore" }),
+      child("c", 3, { agent: "worker" }),
+    ]) : page()
+  } } }
+  const details = {
+    a: { context: 74_550, elapsed: 13 * 60_000 },
+    b: { context: 95_450, elapsed: 7 * 60_000 },
+    c: null,
+  }
+  const asked = []
+  const { groups } = await walk(client, () => "idle", "root", undefined, new Set(), undefined, async (session) => {
+    asked.push(session.id)
+    return details[session.id]
+  })
+  assert.deepEqual(asked, ["a", "b", "c"])
+  assert.deepEqual(groups, [
+    {
+      name: "explore", cost: 3, tokens: 30, sessions: 2, active: 0, read: 10, write: 20,
+      context: 170_000, contextSessions: 2, elapsed: 20 * 60_000, elapsedSessions: 2,
+    },
+    { name: "worker", cost: 3, tokens: 15, sessions: 1, active: 0, read: 5, write: 10, ...unknown },
+  ])
+  assert.deepEqual(perSession(groups[0]), { cost: 1.5, read: 5, write: 10, context: 85_000, minutes: 10 })
+  // A subagent that reported nothing is not counted against the others.
+  assert.deepEqual(perSession(groups[1]), { cost: 3, read: 5, write: 10, context: null, minutes: null })
 })
 
 test("walk guards cycles and duplicate accounting", async () => {
@@ -56,7 +93,7 @@ test("walk guards cycles and duplicate accounting", async () => {
     tokens: 15,
     sessions: 1,
     active: 0,
-    groups: [{ name: "otros", cost: 1, tokens: 15, sessions: 1, active: 0, read: 5, write: 10 }],
+    groups: [{ name: "otros", cost: 1, tokens: 15, sessions: 1, active: 0, read: 5, write: 10, ...unknown }],
   })
 })
 
@@ -67,22 +104,60 @@ test("walk handles empty usage and rejects failed requests", async () => {
   assert.deepEqual(await walk(client, () => "idle", "root"), {
     ...empty(),
     sessions: 1,
-    groups: [{ name: "otros", cost: 0, tokens: 0, sessions: 1, active: 0, read: 0, write: 0 }],
+    groups: [{ name: "otros", cost: 0, tokens: 0, sessions: 1, active: 0, read: 0, write: 0, ...unknown }],
   })
   client.session.list = async () => { throw new Error("offline") }
   await assert.rejects(walk(client, () => "idle", "root"), /offline/)
 })
 
-test("formatTokens uses compact thousand and million units", () => {
-  assert.equal(formatTokens(10_000_000), "10 M/t")
-  assert.equal(formatTokens(14_779_007), "14.8 M/t")
-  assert.equal(formatTokens(8_501_000), "8.5 M/t")
-  assert.equal(formatTokens(1_500_000), "1.5 M/t")
-  assert.equal(formatTokens(3_426_900), "3.4 M/t")
-  assert.equal(formatTokens(306_206), "306.2 k/t")
-  assert.equal(formatTokens(1500), "1.5 k/t")
-  assert.equal(formatTokens(14_779), "14.8 k/t")
-  assert.equal(formatTokens(15), "15 t")
+test("describeSession reads the first, last, and last assistant message of a session", async () => {
+  const signal = new AbortController().signal
+  const queries = []
+  const message = (extra) => page([{ id: "m", ...extra }])
+  const client = { message: { async list(input, options) {
+    assert.equal(options.signal, signal)
+    queries.push(input)
+    if (input.type === "assistant") {
+      return message({ type: "assistant", tokens: { input: 1000, output: 50, reasoning: 10, cache: { read: 5000, write: 200 } } })
+    }
+    return message({ type: input.order === "asc" ? "user" : "idle", time: { created: input.order === "asc" ? 60_000 : 240_999 } })
+  } } }
+  assert.deepEqual(await describeSession(client, "a", signal), { context: 6260, elapsed: 180_999 })
+  assert.deepEqual(queries, [
+    { sessionID: "a", limit: 1, order: "asc" },
+    { sessionID: "a", limit: 1, order: "desc" },
+    { sessionID: "a", limit: 1, order: "desc", type: "assistant" },
+  ])
+  // A session without a completed step has no context size.
+  const silent = { message: { list: async ({ type }) => message({ type: type ?? "user", time: { created: 5 } }) } }
+  assert.deepEqual(await describeSession(silent, "a"), { context: null, elapsed: 0 })
+  // A session that never got a message, or a client without the endpoint, knows nothing.
+  const quiet = { message: { list: async () => page() } }
+  assert.deepEqual(await describeSession(quiet, "a"), { context: null, elapsed: null })
+  assert.equal(await describeSession({}, "a"), null)
+})
+
+test("formatTokens uses compact, unitless thousand and million units", () => {
+  assert.equal(formatTokens(10_000_000), "10 M")
+  assert.equal(formatTokens(14_779_007), "14.8 M")
+  assert.equal(formatTokens(8_501_000), "8.5 M")
+  assert.equal(formatTokens(1_500_000), "1.5 M")
+  assert.equal(formatTokens(3_426_900), "3.4 M")
+  assert.equal(formatTokens(306_206), "306.2 k")
+  assert.equal(formatTokens(1500), "1.5 k")
+  assert.equal(formatTokens(14_779), "14.8 k")
+  assert.equal(formatTokens(15), "15")
+})
+
+test("context and running time follow the built-in widget and whole minutes", () => {
+  // The built-in Context widget prints tokens.toLocaleString(); separators
+  // depend on the host locale, so the expectation is built the same way.
+  assert.equal(formatContext(151_237.6), `${(151_238).toLocaleString()} tokens`)
+  assert.equal(formatContext(-5), "0 tokens")
+  assert.equal(formatMinutes(null), "")
+  assert.equal(formatMinutes(0), "<1 min")
+  assert.equal(formatMinutes(0.82), "<1 min")
+  assert.equal(formatMinutes(12.4), "12 min")
 })
 
 test("commands come from envelopes, metadata, and slash commands", () => {
@@ -122,7 +197,7 @@ function harness(t, list, options = {}) {
   const context = {
     client: { session: { list }, ...(options.client ?? {}) },
     data: {
-      session: { status: () => "running" },
+      session: { status: options.status ?? (() => "running") },
       ...(options.dataLocation ? { location: { command: { list: () => options.dataLocation } } } : {}),
       on(type, callback) {
         listeners.set(type, callback)
@@ -189,6 +264,8 @@ test("tracker groups sessions under the root command and resolves its full name"
   h.tracker.select("root")
   await flush()
   const last = h.updates.at(-1)
+  // The message source also answers the subagents' own messages: with no
+  // assistant step among them they report a running time but no context.
   assert.deepEqual(last.groups, [{
     name: "sai-explore",
     cost: 3,
@@ -197,12 +274,16 @@ test("tracker groups sessions under the root command and resolves its full name"
     active: 2,
     read: 10,
     write: 20,
+    context: 0,
+    contextSessions: 0,
+    elapsed: 0,
+    elapsedSessions: 2,
   }])
   assert.deepEqual(calls[0], { sessionID: "root", type: "user", order: "asc", cursor: undefined })
   // The root messages are fetched once per selected session, not on every poll.
   t.mock.timers.tick(POLL_MS)
   await flush()
-  assert.equal(calls.length, 1)
+  assert.equal(calls.filter((input) => input.sessionID === "root").length, 1)
 })
 
 test("tracker falls back to agents and applies live command.executed windows", async (t) => {
@@ -220,8 +301,8 @@ test("tracker falls back to agents and applies live command.executed windows", a
   h.tracker.select("root")
   await flush()
   assert.deepEqual(h.updates.at(-1).groups, [
-    { name: "budget-explorer", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
-    { name: "explore", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
+    { name: "budget-explorer", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
+    { name: "explore", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
   ])
   includeSecond = true
   h.listeners.get("command.executed")({
@@ -230,9 +311,71 @@ test("tracker falls back to agents and applies live command.executed windows", a
   })
   await flush()
   assert.deepEqual(h.updates.at(-1).groups, [
-    { name: "sai-explore", cost: 2, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
-    { name: "budget-explorer", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
-    { name: "explore", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10 },
+    { name: "sai-explore", cost: 2, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
+    { name: "budget-explorer", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
+    { name: "explore", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
+  ])
+})
+
+test("tracker describes subagents from their messages and re-reads only what changes", async (t) => {
+  const asks = []
+  const running = new Set(["a"])
+  let cost = 1
+  const h = harness(t, async ({ parentID }) => parentID === "root" ? page([child("a", cost), child("b", 2)]) : page(), {
+    status: (id) => running.has(id) ? "running" : "idle",
+    client: { message: { async list(input) {
+      asks.push(input)
+      if (input.type === "assistant") return page([{ type: "assistant", tokens: { input: 1000, output: 50, cache: { read: 5000, write: 200 } } }])
+      return page([{ type: "user", time: { created: input.order === "asc" ? 0 : 25 * 60_000 } }])
+    } } },
+  })
+  // The same source serves the root's command lookup; count the subagents only.
+  const reads = () => asks.filter((input) => input.sessionID !== "root").length
+  h.tracker.select("root")
+  await flush()
+  assert.deepEqual(h.updates.at(-1).groups, [{
+    name: "otros",
+    cost: 3,
+    tokens: 30,
+    sessions: 2,
+    active: 1,
+    read: 10,
+    write: 20,
+    context: 12_500,
+    contextSessions: 2,
+    elapsed: 50 * 60_000,
+    elapsedSessions: 2,
+  }])
+  assert.deepEqual(perSession(h.updates.at(-1).groups[0]), { cost: 1.5, read: 5, write: 10, context: 6250, minutes: 25 })
+  // Three single-message reads per subagent on the first pass.
+  assert.equal(reads(), 6)
+  // Every poll re-reads a running subagent and leaves an idle one alone.
+  t.mock.timers.tick(POLL_MS)
+  await flush()
+  assert.equal(reads(), 9)
+  t.mock.timers.tick(POLL_MS)
+  await flush()
+  assert.equal(reads(), 12)
+  // A subagent that stopped running, here with its final usage recorded, is
+  // read once more; after that an unchanged record is never read again.
+  running.delete("a")
+  cost = 4
+  t.mock.timers.tick(POLL_MS)
+  await flush()
+  assert.equal(reads(), 15)
+  t.mock.timers.tick(POLL_MS)
+  await flush()
+  assert.equal(reads(), 15)
+})
+
+test("tracker keeps token totals when a subagent's messages cannot be read", async (t) => {
+  const h = harness(t, async ({ parentID }) => parentID === "root" ? page([child("a")]) : page(), {
+    client: { message: { list: async () => { throw new Error("gone") } } },
+  })
+  h.tracker.select("root")
+  await flush()
+  assert.deepEqual(h.updates.at(-1).groups, [
+    { name: "otros", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
   ])
 })
 

@@ -11,17 +11,26 @@ let unregistered = false
 let cost = 1.25
 let status = "running"
 const context = {
-  client: { session: { async list({ parentID }) {
-    return {
-      data: parentID === "root" ? [{
-        id: "child",
-        agent: "explore",
-        cost,
-        tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
-      }] : [],
-      cursor: { next: null },
-    }
-  } } },
+  client: {
+    session: { async list({ parentID }) {
+      return {
+        data: parentID === "root" ? [{
+          id: "child",
+          agent: "explore",
+          cost,
+          tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
+        }] : [],
+        cursor: { next: null },
+      }
+    } },
+    // First and last message 13 minutes apart; the last assistant step saw 74,550 tokens.
+    message: { async list({ sessionID, order, type }) {
+      const data = sessionID !== "child" ? [] : type === "assistant"
+        ? [{ type: "assistant", tokens: { input: 74_550, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }]
+        : [{ type: "user", time: { created: order === "asc" ? 0 : 13 * 60_000 } }]
+      return { data, cursor: { next: null } }
+    } },
+  },
   data: {
     session: { status: () => status },
     on(type, callback) {
@@ -45,8 +54,8 @@ const view = await testRender(() => claim.render({ get sessionID() { return sess
 try {
   const frame = await view.waitForFrame((text) => text.includes("$1.25"))
   assert.match(frame, /Subagents/)
-  assert.match(frame, /1 explore/)
-  assert.match(frame, /  ↓5 t ↑10 t \$1\.25/)
+  assert.match(frame, /1 explore - \$1\.25 - 13 min/)
+  assert.match(frame, new RegExp(`  ${(74_550).toLocaleString()} tokens ↓5 ↑10`))
   assert.doesNotMatch(frame, /running/)
   cost = 2.50
   status = "idle"

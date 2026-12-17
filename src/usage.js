@@ -3,20 +3,16 @@ export const OTHER_GROUP = "otros"
 
 export const empty = () => ({ cost: 0, tokens: 0, sessions: 0, active: 0, groups: [] })
 
-function tokensOf(session) {
-  return readTokensOf(session) + writeTokensOf(session)
+function readTokens(tokens) {
+  return (tokens?.input ?? 0) + (tokens?.cache?.read ?? 0)
 }
 
-function readTokensOf(session) {
-  return (session.tokens?.input ?? 0) + (session.tokens?.cache?.read ?? 0)
+function writeTokens(tokens) {
+  return (tokens?.output ?? 0) + (tokens?.reasoning ?? 0) + (tokens?.cache?.write ?? 0)
 }
 
-function writeTokensOf(session) {
-  return (
-    (session.tokens?.output ?? 0) +
-    (session.tokens?.reasoning ?? 0) +
-    (session.tokens?.cache?.write ?? 0)
-  )
+function totalTokens(tokens) {
+  return readTokens(tokens) + writeTokens(tokens)
 }
 
 function trimNumber(value) {
@@ -24,11 +20,24 @@ function trimNumber(value) {
 }
 
 // Keep token figures compact: thousands below ten million, millions above.
+// They carry no unit; every figure in the block is a number of tokens.
 export function formatTokens(value) {
   const tokens = Math.max(0, Number(value) || 0)
-  if (tokens >= 1_000_000) return `${trimNumber(tokens / 1_000_000)} M/t`
-  if (tokens >= 1_000) return `${trimNumber(tokens / 1_000)} k/t`
-  return `${Math.round(tokens)} t`
+  if (tokens >= 1_000_000) return `${trimNumber(tokens / 1_000_000)} M`
+  if (tokens >= 1_000) return `${trimNumber(tokens / 1_000)} k`
+  return `${Math.round(tokens)}`
+}
+
+// Context is written the way the built-in Context widget writes it, so the
+// separators follow the host locale just as they do there.
+export function formatContext(value) {
+  return `${Math.round(Math.max(0, Number(value) || 0)).toLocaleString()} tokens`
+}
+
+// Running time in whole minutes; nothing shorter than one is worth a decimal.
+export function formatMinutes(value) {
+  if (value === null || value === undefined) return ""
+  return value < 1 ? "<1 min" : `${Math.round(value)} min`
 }
 
 function cleanCommand(value) {
@@ -155,20 +164,82 @@ export function classifierFor(windows = [], resolve = (name) => name) {
   }
 }
 
+// The context size of a session is what the built-in Context widget reports:
+// every token of its last assistant step, the conversation as the model last
+// received it. Null when the session never completed a step.
+function contextOf(message) {
+  const tokens = message?.tokens
+  return tokens ? totalTokens(tokens) : null
+}
+
+function createdOf(message) {
+  const created = message?.time?.created
+  return typeof created === "number" ? created : null
+}
+
+// A session record says nothing about how long it ran or how much context it
+// reached, so each subagent is described with three single-message reads: its
+// first message, its last, and its last assistant step. Elapsed is milliseconds
+// between the first and the last; either figure is null when unknown.
+export async function describeSession(client, sessionID, signal) {
+  const list = client?.message?.list
+  if (typeof list !== "function") return null
+  const last = (options) => list({ sessionID, limit: 1, order: "desc", ...options }, { signal })
+  const [first, latest, assistant] = await Promise.all([
+    list({ sessionID, limit: 1, order: "asc" }, { signal }),
+    last(),
+    last({ type: "assistant" }),
+  ])
+  const start = createdOf(first?.data?.[0])
+  const end = createdOf(latest?.data?.[0])
+  return {
+    context: contextOf(assistant?.data?.[0]),
+    elapsed: start === null || end === null ? null : Math.max(0, end - start),
+  }
+}
+
+// A subagent that never reported a figure is left out of that figure's average.
+function measuresOf(info) {
+  return {
+    context: info?.context ?? 0,
+    contextSessions: info?.context == null ? 0 : 1,
+    elapsed: info?.elapsed ?? 0,
+    elapsedSessions: info?.elapsed == null ? 0 : 1,
+  }
+}
+
+// Every figure shown is per subagent: a group's totals are shared out over the
+// sessions behind each one, so eight explorers read as one typical explorer.
+export function perSession(group) {
+  const share = (total, count) => (count > 0 ? total / count : null)
+  const sessions = Math.max(1, group.sessions)
+  const elapsed = share(group.elapsed, group.elapsedSessions)
+  return {
+    cost: group.cost / sessions,
+    read: group.read / sessions,
+    write: group.write / sessions,
+    context: share(group.context, group.contextSessions),
+    minutes: elapsed === null ? null : elapsed / 60_000,
+  }
+}
+
 function sortGroups(groups) {
   return groups.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.name.localeCompare(b.name))
 }
 
+const describeNothing = async () => null
+
 // V2 returns a SessionsResponse directly and rejects on HTTP/transport errors.
 // Follow every page: session.list defaults to only the newest 50 sessions.
-export async function walk(client, status, sessionID, signal, seen = new Set(), groupOf = defaultGroupOf) {
+// infoOf, when given, returns the messages-derived detail of a child session.
+export async function walk(client, status, sessionID, signal, seen = new Set(), groupOf = defaultGroupOf, infoOf = describeNothing) {
   seen.add(sessionID)
   const total = empty()
   const groups = new Map()
   const addGroup = (name, usage) => {
     let group = groups.get(name)
     if (!group) {
-      group = { name, cost: 0, tokens: 0, sessions: 0, active: 0, read: 0, write: 0 }
+      group = { name, cost: 0, tokens: 0, sessions: 0, active: 0, read: 0, write: 0, context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0 }
       groups.set(name, group)
     }
     group.cost += usage.cost
@@ -177,6 +248,10 @@ export async function walk(client, status, sessionID, signal, seen = new Set(), 
     group.active += usage.active
     group.read += usage.read
     group.write += usage.write
+    group.context += usage.context
+    group.contextSessions += usage.contextSessions
+    group.elapsed += usage.elapsed
+    group.elapsedSessions += usage.elapsedSessions
   }
   let cursor
   do {
@@ -187,14 +262,17 @@ export async function walk(client, status, sessionID, signal, seen = new Set(), 
       // Guard both traversal and accounting against cycles or duplicate records.
       if (seen.has(child.id)) return empty()
       seen.add(child.id)
-      const nested = await walk(client, status, child.id, signal, seen, groupOf)
+      const nested = await walk(client, status, child.id, signal, seen, groupOf, infoOf)
+      const info = await infoOf(child, signal)
+      signal?.throwIfAborted()
       const own = {
         cost: child.cost ?? 0,
-        tokens: tokensOf(child),
+        tokens: totalTokens(child.tokens),
         sessions: 1,
         active: status(child.id) === "running" ? 1 : 0,
-        read: readTokensOf(child),
-        write: writeTokensOf(child),
+        read: readTokens(child.tokens),
+        write: writeTokens(child.tokens),
+        ...measuresOf(info),
       }
       const groupName = groupOf(child) || OTHER_GROUP
       addGroup(groupName, own)
@@ -285,6 +363,26 @@ export function trackUsage(context, update, reset) {
   let commands = []
   let commandNames = []
   let commandsLoaded = false
+  let details = new Map()
+
+  const statusOf = (id) => context.data.session.status(id)
+
+  // Messages of a subagent are re-read on every poll while it runs, and after
+  // that only when its record changes, so polling leaves finished subagents
+  // alone. A read that fails is cached as "unknown" for that same record rather
+  // than retried every poll.
+  async function detailOf(session, signal) {
+    const running = statusOf(session.id) === "running"
+    const stamp = JSON.stringify([session.time?.updated, session.tokens, session.cost])
+    const cached = details.get(session.id)
+    if (!running && cached && cached.stamp === stamp) return cached.info
+    const info = await describeSession(context.client, session.id, signal).catch((error) => {
+      if (signal?.aborted) throw error
+      return null
+    })
+    if (!signal?.aborted) details.set(session.id, { stamp, info })
+    return info
+  }
 
   function hasMessageSource() {
     return typeof context?.client?.message?.list === "function" ||
@@ -327,11 +425,12 @@ export function trackUsage(context, update, reset) {
       const groupOf = classifierFor(commands, resolve)
       const next = await walk(
         context.client,
-        (id) => context.data.session.status(id),
+        statusOf,
         sessionID,
         controller.signal,
         new Set(),
         groupOf,
+        detailOf,
       )
       if (!disposed && target === generation) update(next)
     } catch {
@@ -376,6 +475,7 @@ export function trackUsage(context, update, reset) {
       commands = []
       commandNames = []
       commandsLoaded = false
+      details = new Map()
       reset()
       controller?.abort()
       void refresh()

@@ -12,13 +12,15 @@
 // anything a subagent spends is invisible. This walks the child-session tree
 // (subagents and their own subagents), groups the usage by the invoking command
 // or by agent name (falling back to "otros"), and shows the breakdown above the
-// built-in sidebar content. The numbers are additive, not inclusive: Context is
-// this session, Subagents is everything it spawned.
+// built-in sidebar content. Every figure is the average per subagent of the
+// group: multiply by the session count for the group's total. Those totals are
+// additive with Context, not inclusive: Context is this session, Subagents is
+// everything it spawned.
 
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 import { jsx, jsxs } from "@opentui/solid/jsx-runtime"
-import { empty, formatTokens, trackUsage } from "./usage.js"
+import { empty, formatContext, formatMinutes, formatTokens, perSession, trackUsage } from "./usage.js"
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
@@ -48,19 +50,21 @@ function SubagentUsage(context, props) {
           jsx("box", {
             get children() {
               return usage().groups.flatMap((group) => {
-                const cost = group.cost > 0 ? ` ${money.format(group.cost)}` : ""
+                const each = perSession(group)
+                const facts = [group.cost > 0 ? money.format(each.cost) : "", formatMinutes(each.minutes)]
+                const size = each.context === null ? "" : `${formatContext(each.context)} `
                 return [
                   jsx("text", {
                     get fg() {
                       return context.theme.text.muted
                     },
-                    children: `${group.sessions} ${group.name}`,
+                    children: [`${group.sessions} ${group.name}`, ...facts.filter(Boolean)].join(" - "),
                   }),
                   jsx("text", {
                     get fg() {
                       return context.theme.text.muted
                     },
-                    children: `  ↓${formatTokens(group.read)} ↑${formatTokens(group.write)}${cost}`,
+                    children: `  ${size}↓${formatTokens(each.read)} ↑${formatTokens(each.write)}`,
                   }),
                 ]
               })

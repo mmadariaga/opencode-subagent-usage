@@ -8,12 +8,15 @@ Changes from upstream:
 
 - Support OpenCode V2
   ([JLegends/opencode-subagent-usage#2](https://github.com/JLegends/opencode-subagent-usage/pull/2))
+- Per-subagent averages instead of group totals, plus the context size and the
+  running time of each subagent group (see [What it shows](#what-it-shows))
 
 The npm package is still upstream's V1 release, so install this fork from a
 local checkout (see [Development](#development)).
 
-A TUI sidebar widget for [opencode](https://opencode.ai) that shows the rolled-up
-cost and token usage of the **subagent (child) sessions** a session spawned.
+A TUI sidebar widget for [opencode](https://opencode.ai) that shows the cost,
+token usage, context size, and running time of the **subagent (child) sessions**
+a session spawned, averaged per subagent.
 
 opencode's built-in **Context** block only reports the session it is attached to.
 Anything a subagent spends never appears there, so on subagent-heavy work the
@@ -21,21 +24,22 @@ number you see can be a small fraction of what was actually billed.
 
 ```
 Subagents                  <- this plugin
-10 sai-explore
-  ↓19.9 M/t ↑183 k/t $1.25
-8 budget-explorer
-  ↓3.4 M/t ↑80 k/t
+10 sai-explore - $0.12 - 14 min
+  96,410 tokens ↓1.99 M ↑18.3 k
+8 budget-explorer - 3 min
+  73,532 tokens ↓425 k ↑10 k
 1 otros
-  ↓500 k/t ↑12 k/t
+  ↓500 k ↑12 k
 Context                    <- built-in
 96,410 tokens
 48% used
 $0.90 spent
 ```
 
-In that example the session's real total was about $1.25 more than Context.
-Real numbers vary with how much a workflow fans out; the point is that the
-difference is invisible without this.
+In that example the session's real total was about $1.20 more than Context
+(the ten `sai-explore` subagents at $0.12 each). Real numbers vary with how
+much a workflow fans out; the point is that the difference is invisible without
+this.
 
 ## Install
 
@@ -68,9 +72,15 @@ version `0.1.1` if you still run OpenCode V1.
 Usage is grouped into two lines per subcommand or agent:
 
 ```text
-<sessions> <name>
-  ↓<read> ↑<write> [$cost]
+<sessions> <name> - [$cost] - [<time> min]
+  [<context> tokens] ↓<read> ↑<write>
 ```
+
+Every figure is an **average per subagent** of the group: the group's total
+divided by the number of sessions in it. In the example above, a typical
+`sai-explore` subagent reached a context of 96,410 tokens, read 1.99 M, wrote
+18.3 k, cost $0.12, and ran 14 minutes. Multiply any figure by the session
+count for the group's total.
 
 - **command groups** - child sessions created during an invoked slash command
   are grouped under that command's name (for example `10 sai-explore`).
@@ -82,19 +92,28 @@ Usage is grouped into two lines per subcommand or agent:
   identifying them go to `otros`.
 - **sessions** - number of child sessions in the group, counted recursively
   (subagents and any subagents they spawned).
-- **read** (`↓`) - summed input plus cache read tokens.
-- **write** (`↑`) - summed output, reasoning, and cache write tokens.
-- **spent** - summed `cost` of the group, appended to the second line only
-  when it is not `$0.00`.
-- **tokens** - formatted compactly: thousands as `k/t`, millions as `M/t`,
-  and raw tokens as `t`. Arrows stay attached to their value.
+- **context** (`tokens`) - the size of the conversation as the model last
+  received it: every token of the subagent's last assistant step, which is the
+  definition the built-in Context widget uses. It is averaged over the
+  subagents that completed a step and omitted when none did.
+- **read** (`↓`) - averaged input plus cache read tokens.
+- **write** (`↑`) - averaged output, reasoning, and cache write tokens.
+- **spent** - averaged `cost` of the group, shown on the first line only when
+  it is not `$0.00`.
+- **time** - minutes between the subagent's first and last message, in whole
+  minutes (`<1 min` below one minute), averaged over the group.
+- **tokens** - formatted compactly without a unit, since every figure in the
+  block is a number of tokens: thousands as `k` and millions as `M`. The
+  context size is written the way the built-in Context widget writes it, so
+  its separators follow the host locale (`96,410 tokens` in an English locale,
+  `96.410 tokens` in a Spanish one). Arrows stay attached to their value.
 
-Groups are ordered by cost, then tokens, then name. The block hides itself when
-a session has no subagents.
+Groups are ordered by total cost, then tokens, then name. The block hides
+itself when a session has no subagents.
 
-The figures are **additive with Context, not inclusive**. Context is the session
-you are viewing; Subagents is everything it spawned. Add them for the true
-session total.
+The totals behind these averages are **additive with Context, not inclusive**.
+Context is the session you are viewing; Subagents is everything it spawned.
+Add them for the true session total.
 
 Token counts follow the same definition the built-in Context widget uses, which
 includes cache reads. On long sessions cache reads usually dominate, so the
@@ -106,7 +125,11 @@ For the session currently displayed in the sidebar, it reads the session's user
 messages (and listens for `command.executed`) to locate command invocations,
 then calls `client.session.list({ parentID: sessionID })`, follows every
 pagination cursor, sums each child's `cost` and `tokens` into its command or
-agent group, then recurses into each child. Data refreshes every 2 seconds and
+agent group, then recurses into each child. For every child it also reads three
+single messages - the first, the last, and the last assistant step - to derive
+its running time and context size. Those reads are repeated on every poll only
+while a subagent is running; once it stops they repeat only if its record
+changes. Data refreshes every 2 seconds and
 on V2 `session.created`, `session.deleted`, `session.usage.updated`, and
 `session.status.updated` events. A `seen` set guards against cycles and double
 counting.
@@ -161,8 +184,10 @@ npm run test:tui # requires Bun >= 1.3; renders with OpenTUI's test renderer
 ```
 
 Tests cover paginated recursive totals, grouping by command/agent/`otros`,
-command-envelope parsing, token formatting, cycle protection, V2 event
-refreshes, polling, API failures, session-switch races, and cleanup. The TUI
+per-subagent averages, context size and running time read from single messages
+and cached across polls, command-envelope parsing, token formatting, cycle
+protection, V2 event refreshes, polling, API failures, session-switch races, and
+cleanup. The TUI
 smoke test also checks the package entrypoint, real rendering, reactive session
 switching, and component cleanup.
 
