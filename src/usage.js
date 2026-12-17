@@ -195,6 +195,7 @@ export async function describeSession(client, sessionID, signal) {
   return {
     context: contextOf(assistant?.data?.[0]),
     elapsed: start === null || end === null ? null : Math.max(0, end - start),
+    lastMessageAt: end,
   }
 }
 
@@ -223,8 +224,20 @@ export function perSession(group) {
   }
 }
 
+// Groups are ordered by their most recent subagent's last message, newest
+// first; groups without any message timestamp come last.
+function compareLastMessage(a, b) {
+  if (a.lastMessageAt == null) return b.lastMessageAt == null ? 0 : 1
+  if (b.lastMessageAt == null) return -1
+  return b.lastMessageAt - a.lastMessageAt
+}
+
 function sortGroups(groups) {
-  return groups.sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.name.localeCompare(b.name))
+  return groups.sort((a, b) =>
+    compareLastMessage(a, b) ||
+    b.cost - a.cost ||
+    b.tokens - a.tokens ||
+    a.name.localeCompare(b.name))
 }
 
 const describeNothing = async () => null
@@ -239,7 +252,7 @@ export async function walk(client, status, sessionID, signal, seen = new Set(), 
   const addGroup = (name, usage) => {
     let group = groups.get(name)
     if (!group) {
-      group = { name, cost: 0, tokens: 0, sessions: 0, active: 0, read: 0, write: 0, context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0 }
+      group = { name, cost: 0, tokens: 0, sessions: 0, active: 0, read: 0, write: 0, context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0, lastMessageAt: null }
       groups.set(name, group)
     }
     group.cost += usage.cost
@@ -252,6 +265,9 @@ export async function walk(client, status, sessionID, signal, seen = new Set(), 
     group.contextSessions += usage.contextSessions
     group.elapsed += usage.elapsed
     group.elapsedSessions += usage.elapsedSessions
+    if (usage.lastMessageAt != null && (group.lastMessageAt == null || usage.lastMessageAt > group.lastMessageAt)) {
+      group.lastMessageAt = usage.lastMessageAt
+    }
   }
   let cursor
   do {
@@ -273,6 +289,7 @@ export async function walk(client, status, sessionID, signal, seen = new Set(), 
         read: readTokens(child.tokens),
         write: writeTokens(child.tokens),
         ...measuresOf(info),
+        lastMessageAt: info?.lastMessageAt ?? null,
       }
       const groupName = groupOf(child) || OTHER_GROUP
       addGroup(groupName, own)

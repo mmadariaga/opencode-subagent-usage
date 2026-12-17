@@ -23,7 +23,7 @@ const child = (id, cost = 1, extra = {}) => ({
   ...extra,
 })
 // Nothing is known about a subagent's messages unless a test provides them.
-const unknown = { context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0 }
+const unknown = { context: 0, contextSessions: 0, elapsed: 0, elapsedSessions: 0, lastMessageAt: null }
 
 test("walk includes every page and descendant, excluding the parent, grouped by agent", async () => {
   const calls = []
@@ -74,7 +74,7 @@ test("walk sums context and running time per group and shares every figure per s
   assert.deepEqual(groups, [
     {
       name: "explore", cost: 3, tokens: 30, sessions: 2, active: 0, read: 10, write: 20,
-      context: 170_000, contextSessions: 2, elapsed: 20 * 60_000, elapsedSessions: 2,
+      context: 170_000, contextSessions: 2, elapsed: 20 * 60_000, elapsedSessions: 2, lastMessageAt: null,
     },
     { name: "worker", cost: 3, tokens: 15, sessions: 1, active: 0, read: 5, write: 10, ...unknown },
   ])
@@ -84,6 +84,30 @@ test("walk sums context and running time per group and shares every figure per s
   assert.equal(formatTokens(perSession(groups[0]).read), "5")
   // A subagent that reported nothing is not counted against the others.
   assert.deepEqual(perSession(groups[1]), { cost: 3, read: 5, write: 10, context: null, minutes: null })
+})
+
+test("walk orders groups by the newest last-message timestamp, most recent first", async () => {
+  const client = { session: { async list({ parentID }) {
+    return parentID === "root" ? page([
+      child("a", 1, { agent: "explore" }),
+      child("b", 1, { agent: "explore" }),
+      child("c", 5, { agent: "worker" }),
+      child("d", 9, { agent: "silent" }),
+      child("e", 2, { agent: "older" }),
+    ]) : page()
+  } } }
+  const times = { a: 100, b: 400, c: 300, e: 200 }
+  const { groups } = await walk(client, () => "idle", "root", undefined, new Set(), undefined, async (session) => ({
+    context: null,
+    elapsed: null,
+    lastMessageAt: times[session.id] ?? null,
+  }))
+  assert.deepEqual(groups.map((group) => [group.name, group.lastMessageAt]), [
+    ["explore", 400],
+    ["worker", 300],
+    ["older", 200],
+    ["silent", null],
+  ])
 })
 
 test("walk guards cycles and duplicate accounting", async () => {
@@ -124,7 +148,7 @@ test("describeSession reads the first, last, and last assistant message of a ses
     }
     return message({ type: input.order === "asc" ? "user" : "idle", time: { created: input.order === "asc" ? 60_000 : 240_999 } })
   } } }
-  assert.deepEqual(await describeSession(client, "a", signal), { context: 6260, elapsed: 180_999 })
+  assert.deepEqual(await describeSession(client, "a", signal), { context: 6260, elapsed: 180_999, lastMessageAt: 240_999 })
   assert.deepEqual(queries, [
     { sessionID: "a", limit: 1, order: "asc" },
     { sessionID: "a", limit: 1, order: "desc" },
@@ -132,10 +156,10 @@ test("describeSession reads the first, last, and last assistant message of a ses
   ])
   // A session without a completed step has no context size.
   const silent = { message: { list: async ({ type }) => message({ type: type ?? "user", time: { created: 5 } }) } }
-  assert.deepEqual(await describeSession(silent, "a"), { context: null, elapsed: 0 })
+  assert.deepEqual(await describeSession(silent, "a"), { context: null, elapsed: 0, lastMessageAt: 5 })
   // A session that never got a message, or a client without the endpoint, knows nothing.
   const quiet = { message: { list: async () => page() } }
-  assert.deepEqual(await describeSession(quiet, "a"), { context: null, elapsed: null })
+  assert.deepEqual(await describeSession(quiet, "a"), { context: null, elapsed: null, lastMessageAt: null })
   assert.equal(await describeSession({}, "a"), null)
 })
 
@@ -296,6 +320,7 @@ test("tracker keeps one group per agent and names the main agent's command", asy
       contextSessions: 0,
       elapsed: 0,
       elapsedSessions: 1,
+      lastMessageAt: 1000,
     },
     {
       name: "explore",
@@ -309,6 +334,7 @@ test("tracker keeps one group per agent and names the main agent's command", asy
       contextSessions: 0,
       elapsed: 0,
       elapsedSessions: 1,
+      lastMessageAt: 1000,
     },
   ])
   // The first page is asked for by order, the empty page after the anchor by
@@ -357,6 +383,22 @@ test("tracker keeps agent groups as subagents appear, whatever command runs", as
   ])
 })
 
+test("tracker shows the most recently active agent group first", async (t) => {
+  const lastTimes = { a: 2 * 60_000, b: 9 * 60_000 }
+  const h = harness(t, async ({ parentID }) => parentID === "root"
+    ? page([child("a", 5, { agent: "explore" }), child("b", 1, { agent: "executor" })])
+    : page(), {
+    client: { message: { async list(input) {
+      if (input.sessionID === "root") return page()
+      if (input.type === "assistant") return page()
+      return page([{ type: "user", time: { created: input.order === "asc" ? 0 : lastTimes[input.sessionID] } }])
+    } } },
+  })
+  h.tracker.select("root")
+  await flush()
+  assert.deepEqual(h.updates.at(-1).groups.map((group) => group.name), ["executor", "explore"])
+})
+
 test("tracker describes subagents from their messages and re-reads only what changes", async (t) => {
   const asks = []
   const running = new Set(["a"])
@@ -385,6 +427,7 @@ test("tracker describes subagents from their messages and re-reads only what cha
     contextSessions: 2,
     elapsed: 50 * 60_000,
     elapsedSessions: 2,
+    lastMessageAt: 25 * 60_000,
   }])
   assert.deepEqual(perSession(h.updates.at(-1).groups[0]), { cost: 1.5, read: 5, write: 10, context: 6250, minutes: 25 })
   // Three single-message reads per subagent on the first pass.

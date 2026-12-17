@@ -142,8 +142,10 @@ the session count for the group's total.
   every figure in the block is a number of tokens. Arrows stay attached to
   their value.
 
-Groups are ordered by total cost, then tokens, then name. The block hides
-itself when a session has no subagents.
+Groups are ordered by the timestamp of their most recent subagent's last
+message, newest first; groups without any message timestamp come after them.
+Ties fall back to total cost, then tokens, then name. The block hides itself
+when a session has no subagents.
 
 The totals behind these averages are **additive with Context, not inclusive**.
 Context is the session you are viewing; Subagents is everything it spawned.
@@ -164,7 +166,8 @@ for `command.executed`) to locate command invocations, then calls
 cursor, sums each child's `cost` and `tokens` into its command or agent group,
 then recurses into each child. For every child it also reads three single
 messages - the first, the last, and the last assistant step - to derive its
-running time and context size. Message reads are repeated on every poll only
+running time, context size, and the last-message timestamp used to order the
+groups. Message reads are repeated on every poll only
 while the session or subagent is running; once it stops they repeat only if its
 record changes. Data refreshes every 2 seconds and on V2 `session.created`,
 `session.deleted`, `session.usage.updated`, and `session.status.updated`
