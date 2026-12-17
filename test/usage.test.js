@@ -5,7 +5,6 @@ import {
   commandWindowsFromMessages,
   describeSession,
   empty,
-  formatContext,
   formatMinutes,
   formatTokens,
   perSession,
@@ -80,6 +79,9 @@ test("walk sums context and running time per group and shares every figure per s
     { name: "worker", cost: 3, tokens: 15, sessions: 1, active: 0, read: 5, write: 10, ...unknown },
   ])
   assert.deepEqual(perSession(groups[0]), { cost: 1.5, read: 5, write: 10, context: 85_000, minutes: 10 })
+  // The context size is written like every other token figure of the block.
+  assert.equal(formatTokens(perSession(groups[0]).context), "85k")
+  assert.equal(formatTokens(perSession(groups[0]).read), "5")
   // A subagent that reported nothing is not counted against the others.
   assert.deepEqual(perSession(groups[1]), { cost: 3, read: 5, write: 10, context: null, minutes: null })
 })
@@ -137,23 +139,19 @@ test("describeSession reads the first, last, and last assistant message of a ses
   assert.equal(await describeSession({}, "a"), null)
 })
 
-test("formatTokens uses compact, unitless thousand and million units", () => {
-  assert.equal(formatTokens(10_000_000), "10 M")
-  assert.equal(formatTokens(14_779_007), "14.8 M")
-  assert.equal(formatTokens(8_501_000), "8.5 M")
-  assert.equal(formatTokens(1_500_000), "1.5 M")
-  assert.equal(formatTokens(3_426_900), "3.4 M")
-  assert.equal(formatTokens(306_206), "306.2 k")
-  assert.equal(formatTokens(1500), "1.5 k")
-  assert.equal(formatTokens(14_779), "14.8 k")
+test("formatTokens uses compact thousand and million units attached to the figure", () => {
+  assert.equal(formatTokens(10_000_000), "10M")
+  assert.equal(formatTokens(14_779_007), "14.8M")
+  assert.equal(formatTokens(8_501_000), "8.5M")
+  assert.equal(formatTokens(1_500_000), "1.5M")
+  assert.equal(formatTokens(3_426_900), "3.4M")
+  assert.equal(formatTokens(306_206), "306.2k")
+  assert.equal(formatTokens(1500), "1.5k")
+  assert.equal(formatTokens(14_779), "14.8k")
   assert.equal(formatTokens(15), "15")
 })
 
-test("context and running time follow the built-in widget and whole minutes", () => {
-  // The built-in Context widget prints tokens.toLocaleString(); separators
-  // depend on the host locale, so the expectation is built the same way.
-  assert.equal(formatContext(151_237.6), `${(151_238).toLocaleString()} tokens`)
-  assert.equal(formatContext(-5), "0 tokens")
+test("running time is written in whole minutes", () => {
   assert.equal(formatMinutes(null), "")
   assert.equal(formatMinutes(0), "<1 min")
   assert.equal(formatMinutes(0.82), "<1 min")

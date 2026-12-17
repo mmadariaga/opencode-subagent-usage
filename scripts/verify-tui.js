@@ -23,10 +23,10 @@ const context = {
         cursor: { next: null },
       }
     } },
-    // First and last message 13 minutes apart; the last assistant step saw 74,550 tokens.
+    // First and last message 13 minutes apart; the last assistant step saw 96,410 tokens.
     message: { async list({ sessionID, order, type }) {
       const data = sessionID !== "child" ? [] : type === "assistant"
-        ? [{ type: "assistant", tokens: { input: 74_550, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }]
+        ? [{ type: "assistant", tokens: { input: 96_410, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }]
         : [{ type: "user", time: { created: order === "asc" ? 0 : 13 * 60_000 } }]
       return { data, cursor: { next: null } }
     } },
@@ -55,7 +55,7 @@ try {
   const frame = await view.waitForFrame((text) => text.includes("$1.25"))
   assert.match(frame, /Subagents/)
   assert.match(frame, /1 explore - \$1\.25 - 13 min/)
-  assert.match(frame, new RegExp(`  ${(74_550).toLocaleString()} tokens ↓5 ↑10`))
+  assert.ok(frame.includes("  96.4k ↓5 ↑10"), frame)
   assert.doesNotMatch(frame, /running/)
   cost = 2.50
   status = "idle"

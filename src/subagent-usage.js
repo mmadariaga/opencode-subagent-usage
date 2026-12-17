@@ -20,7 +20,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
 import { jsx, jsxs } from "@opentui/solid/jsx-runtime"
-import { empty, formatContext, formatMinutes, formatTokens, perSession, trackUsage } from "./usage.js"
+import { empty, formatMinutes, formatTokens, perSession, trackUsage } from "./usage.js"
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" })
 
@@ -52,7 +52,7 @@ function SubagentUsage(context, props) {
               return usage().groups.flatMap((group) => {
                 const each = perSession(group)
                 const facts = [group.cost > 0 ? money.format(each.cost) : "", formatMinutes(each.minutes)]
-                const size = each.context === null ? "" : `${formatContext(each.context)} `
+                const size = each.context === null ? "" : `${formatTokens(each.context)} `
                 return [
                   jsx("text", {
                     get fg() {

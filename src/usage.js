@@ -20,18 +20,13 @@ function trimNumber(value) {
 }
 
 // Keep token figures compact: thousands below ten million, millions above.
-// They carry no unit; every figure in the block is a number of tokens.
+// The unit is attached to the figure; every figure in the block is a number
+// of tokens.
 export function formatTokens(value) {
   const tokens = Math.max(0, Number(value) || 0)
-  if (tokens >= 1_000_000) return `${trimNumber(tokens / 1_000_000)} M`
-  if (tokens >= 1_000) return `${trimNumber(tokens / 1_000)} k`
+  if (tokens >= 1_000_000) return `${trimNumber(tokens / 1_000_000)}M`
+  if (tokens >= 1_000) return `${trimNumber(tokens / 1_000)}k`
   return `${Math.round(tokens)}`
-}
-
-// Context is written the way the built-in Context widget writes it, so the
-// separators follow the host locale just as they do there.
-export function formatContext(value) {
-  return `${Math.round(Math.max(0, Number(value) || 0)).toLocaleString()} tokens`
 }
 
 // Running time in whole minutes; nothing shorter than one is worth a decimal.

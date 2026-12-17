@@ -25,11 +25,11 @@ number you see can be a small fraction of what was actually billed.
 ```
 Subagents                  <- this plugin
 10 sai-explore - $0.12 - 14 min
-  96,410 tokens ↓1.99 M ↑18.3 k
+  96.4k ↓1.99M ↑18.3k
 8 budget-explorer - 3 min
-  73,532 tokens ↓425 k ↑10 k
+  73.5k ↓425k ↑10k
 1 otros
-  ↓500 k ↑12 k
+  ↓500k ↑12k
 Context                    <- built-in
 96,410 tokens
 48% used
@@ -73,14 +73,14 @@ Usage is grouped into two lines per subcommand or agent:
 
 ```text
 <sessions> <name> - [$cost] - [<time> min]
-  [<context> tokens] ↓<read> ↑<write>
+  [<context>] ↓<read> ↑<write>
 ```
 
 Every figure is an **average per subagent** of the group: the group's total
 divided by the number of sessions in it. In the example above, a typical
-`sai-explore` subagent reached a context of 96,410 tokens, read 1.99 M, wrote
-18.3 k, cost $0.12, and ran 14 minutes. Multiply any figure by the session
-count for the group's total.
+`sai-explore` subagent reached a context of about 96 thousand tokens, read
+1.99M, wrote 18.3k, cost $0.12, and ran 14 minutes. Multiply any figure by
+the session count for the group's total.
 
 - **command groups** - child sessions created during an invoked slash command
   are grouped under that command's name (for example `10 sai-explore`).
@@ -92,21 +92,21 @@ count for the group's total.
   identifying them go to `otros`.
 - **sessions** - number of child sessions in the group, counted recursively
   (subagents and any subagents they spawned).
-- **context** (`tokens`) - the size of the conversation as the model last
+- **context** (`k`, `M`) - the size of the conversation as the model last
   received it: every token of the subagent's last assistant step, which is the
-  definition the built-in Context widget uses. It is averaged over the
-  subagents that completed a step and omitted when none did.
+  definition the built-in Context widget uses. It leads the second line and is
+  averaged over the subagents that completed a step; it is omitted when none
+  did.
 - **read** (`↓`) - averaged input plus cache read tokens.
 - **write** (`↑`) - averaged output, reasoning, and cache write tokens.
 - **spent** - averaged `cost` of the group, shown on the first line only when
   it is not `$0.00`.
 - **time** - minutes between the subagent's first and last message, in whole
   minutes (`<1 min` below one minute), averaged over the group.
-- **tokens** - formatted compactly without a unit, since every figure in the
-  block is a number of tokens: thousands as `k` and millions as `M`. The
-  context size is written the way the built-in Context widget writes it, so
-  its separators follow the host locale (`96,410 tokens` in an English locale,
-  `96.410 tokens` in a Spanish one). Arrows stay attached to their value.
+- **tokens** - formatted compactly with `k` for thousands and `M` for
+  millions, attached to the figure with no space (`1.99M`, `18.3k`), since
+  every figure in the block is a number of tokens. Arrows stay attached to
+  their value.
 
 Groups are ordered by total cost, then tokens, then name. The block hides
 itself when a session has no subagents.
