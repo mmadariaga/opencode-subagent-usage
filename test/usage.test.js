@@ -176,13 +176,17 @@ test("commands come from envelopes, metadata, and slash commands", () => {
   ])
 })
 
-test("classifier labels command, agent, and other sessions", () => {
+test("classifier labels agent, command, and other sessions, agent first", () => {
   assert.equal(resolveCommandName("explore", ["sai-plan", "sai-explore"]), "sai-explore")
-  const classify = classifierFor([{ name: "explore", time: 100 }], (name) => resolveCommandName(name, ["sai-explore"]))
-  assert.equal(classify({ time: { created: 150 }, agent: "executor" }), "sai-explore")
+  const classify = classifierFor([{ name: "explore", time: 100 }], (name) => resolveCommandName(name, ["sai-explore", "sai-build"]))
+  // An agent keeps its own group, whatever command was running when it started.
+  assert.equal(classify({ time: { created: 150 }, agent: "executor" }), "executor")
   assert.equal(classify({ time: { created: 50 }, agent: "executor" }), "executor")
   assert.equal(classify({ time: { created: 50 }, agent: "explore" }), "explore")
-  assert.equal(classify({ agent: "explore", metadata: { command: "sai-build" } }), "sai-build")
+  assert.equal(classify({ agent: "explore", metadata: { command: "build" } }), "explore")
+  assert.equal(classify({ title: "Review by @reviewer subagent", time: { created: 150 } }), "reviewer")
+  // Without an agent, the command the session names or was started in applies.
+  assert.equal(classify({ metadata: { command: "build" } }), "sai-build")
   assert.equal(classify({ time: { created: 150 } }), "sai-explore")
   assert.equal(classify({ time: { created: 50 } }), "otros")
 })
@@ -193,9 +197,15 @@ function harness(t, list, options = {}) {
   const updates = []
   let resets = 0
   const context = {
-    client: { session: { list }, ...(options.client ?? {}) },
+    client: {
+      ...options.client,
+      session: { list, ...(options.client?.session ?? {}) },
+    },
     data: {
-      session: { status: options.status ?? (() => "running") },
+      session: {
+        status: options.status ?? (() => "running"),
+        ...(options.sessionGet ? { get: options.sessionGet } : {}),
+      },
       ...(options.dataLocation ? { location: { command: { list: () => options.dataLocation } } } : {}),
       on(type, callback) {
         listeners.set(type, callback)
@@ -233,19 +243,21 @@ test("tracker polls, refreshes on V2 events, and keeps last good totals on failu
   assert.equal(h.updates.length, 3)
 })
 
-test("tracker groups sessions under the root command and resolves its full name", async (t) => {
+test("tracker keeps one group per agent and names the main agent's command", async (t) => {
   const calls = []
+  const envelope = {
+    type: "user",
+    time: { created: 1000 },
+    text: "InvocationEnvelope:\n  command_name: explore\n  arguments_value: ",
+  }
   const messageList = async (input, options) => {
     calls.push(input)
     assert.equal(options.signal.aborted, false)
-    return {
-      data: [{
-        type: "user",
-        time: { created: 1000 },
-        text: "InvocationEnvelope:\n  command_name: explore\n  arguments_value: ",
-      }],
-      cursor: { next: null },
-    }
+    // Behave like the server: the cursor carries the order and is rejected
+    // next to it; a forward anchor comes back even after the last page.
+    if (input.cursor !== undefined && input.order !== undefined) throw new Error("Cursor cannot be combined with order")
+    if (input.cursor !== undefined) return { data: [], cursor: {} }
+    return { data: [envelope], cursor: { next: "anchor" } }
   }
   const h = harness(t, async ({ parentID }) => {
     if (parentID === "root") {
@@ -256,35 +268,64 @@ test("tracker groups sessions under the root command and resolves its full name"
     }
     return page()
   }, {
-    client: { message: { list: messageList } },
+    client: {
+      session: { get: async () => ({ id: "root", cost: 3, tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 5, write: 0 } } }) },
+      message: { list: messageList },
+    },
     dataLocation: [{ name: "sai-explore" }, { name: "sai-plan" }],
   })
   h.tracker.select("root")
   await flush()
   const last = h.updates.at(-1)
-  // The message source also answers the subagents' own messages: with no
-  // assistant step among them they report a running time but no context.
-  assert.deepEqual(last.groups, [{
-    name: "sai-explore",
-    cost: 3,
-    tokens: 30,
-    sessions: 2,
-    active: 2,
-    read: 10,
-    write: 20,
-    context: 0,
-    contextSessions: 0,
-    elapsed: 0,
-    elapsedSessions: 2,
-  }])
-  assert.deepEqual(calls[0], { sessionID: "root", type: "user", order: "asc", cursor: undefined })
-  // The root messages are fetched once per selected session, not on every poll.
+  // The message source also answers the root's first and last message, which
+  // are the same message: the main agent ran for no time between them, and
+  // carries the command its user message invoked.
+  assert.deepEqual(last.main, { cost: 3, read: 15, write: 20, context: null, minutes: 0, command: "sai-explore" })
+  // With no assistant step among them, a subagent reports a running time but no context.
+  // The root's command does not absorb the subagents: each agent keeps a group.
+  assert.deepEqual(last.groups, [
+    {
+      name: "executor",
+      cost: 2,
+      tokens: 15,
+      sessions: 1,
+      active: 1,
+      read: 5,
+      write: 10,
+      context: 0,
+      contextSessions: 0,
+      elapsed: 0,
+      elapsedSessions: 1,
+    },
+    {
+      name: "explore",
+      cost: 1,
+      tokens: 15,
+      sessions: 1,
+      active: 1,
+      read: 5,
+      write: 10,
+      context: 0,
+      contextSessions: 0,
+      elapsed: 0,
+      elapsedSessions: 1,
+    },
+  ])
+  // The first page is asked for by order, the empty page after the anchor by
+  // cursor alone, and neither again on later polls. The main agent's own
+  // single-message reads (limit: 1) are not part of that lookup.
+  const lookup = (input) => input.sessionID === "root" && input.limit === undefined
+  const rootCalls = () => calls.filter(lookup)
+  assert.deepEqual(rootCalls(), [
+    { sessionID: "root", type: "user", order: "asc" },
+    { sessionID: "root", type: "user", cursor: "anchor" },
+  ])
   t.mock.timers.tick(POLL_MS)
   await flush()
-  assert.equal(calls.filter((input) => input.sessionID === "root").length, 1)
+  assert.equal(rootCalls().length, 2)
 })
 
-test("tracker falls back to agents and applies live command.executed windows", async (t) => {
+test("tracker keeps agent groups as subagents appear, whatever command runs", async (t) => {
   let includeSecond = false
   const h = harness(t, async ({ parentID }) => {
     if (parentID === "root") {
@@ -308,8 +349,9 @@ test("tracker falls back to agents and applies live command.executed windows", a
     data: { name: "sai-explore", sessionID: "root" },
   })
   await flush()
+  // The command that just ran names neither subagent: their agents do.
   assert.deepEqual(h.updates.at(-1).groups, [
-    { name: "sai-explore", cost: 2, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
+    { name: "executor", cost: 2, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
     { name: "budget-explorer", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
     { name: "explore", cost: 1, tokens: 15, sessions: 1, active: 1, read: 5, write: 10, ...unknown },
   ])
@@ -364,6 +406,56 @@ test("tracker describes subagents from their messages and re-reads only what cha
   t.mock.timers.tick(POLL_MS)
   await flush()
   assert.equal(reads(), 15)
+})
+
+test("tracker reports the viewed session itself as the main agent", async (t) => {
+  let fail = false
+  const record = { id: "root", cost: 2, tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 5, write: 0 } } }
+  const h = harness(t, async ({ parentID }) => parentID === "root" ? page([child("a")]) : page(), {
+    client: {
+      session: { async get() {
+        if (fail) throw new Error("gone")
+        return record
+      } },
+      message: { async list(input) {
+        if (input.type === "assistant") return page([{ type: "assistant", tokens: { input: 1000, cache: { read: 0 } } }])
+        return page([{ type: "user", time: { created: input.order === "asc" ? 0 : 25 * 60_000 } }])
+      } },
+    },
+    dataLocation: [{ name: "sai-explore" }, { name: "sai-plan" }],
+  })
+  h.tracker.select("root")
+  await flush()
+  const main = { cost: 2, read: 15, write: 20, context: 1000, minutes: 25, command: "" }
+  assert.deepEqual(h.updates.at(-1).main, main)
+  // The command of the main agent is the one invoked most recently, resolved
+  // against the available commands like a subagent group's name.
+  h.listeners.get("command.executed")({ created: 1000, data: { name: "plan", sessionID: "root" } })
+  await flush()
+  assert.equal(h.updates.at(-1).main.command, "sai-plan")
+  h.listeners.get("command.executed")({ created: 2000, data: { name: "explore", sessionID: "root" } })
+  await flush()
+  assert.deepEqual(h.updates.at(-1).main, { ...main, command: "sai-explore" })
+  // A session that cannot be read leaves the block out; its subagents stay.
+  fail = true
+  h.listeners.get("session.usage.updated")()
+  await flush()
+  assert.equal(h.updates.at(-1).main, null)
+  assert.equal(h.updates.at(-1).sessions, 1)
+})
+
+test("tracker reads the main agent from the sidebar's own copy when the client cannot", async (t) => {
+  const record = { id: "root", cost: 2, tokens: { input: 10, output: 20, reasoning: 0, cache: { read: 5, write: 0 } } }
+  const h = harness(t, async ({ parentID }) => parentID === "root" ? page([child("a")]) : page(), {
+    client: { message: { async list(input) {
+      if (input.type === "assistant") return page([{ type: "assistant", tokens: { input: 1000, cache: { read: 0 } } }])
+      return page([{ type: "user", time: { created: input.order === "asc" ? 0 : 25 * 60_000 } }])
+    } } },
+    sessionGet: (id) => id === "root" ? record : undefined,
+  })
+  h.tracker.select("root")
+  await flush()
+  assert.deepEqual(h.updates.at(-1).main, { cost: 2, read: 15, write: 20, context: 1000, minutes: 25, command: "" })
 })
 
 test("tracker keeps token totals when a subagent's messages cannot be read", async (t) => {

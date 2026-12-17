@@ -12,10 +12,11 @@
 // anything a subagent spends is invisible. This walks the child-session tree
 // (subagents and their own subagents), groups the usage by the invoking command
 // or by agent name (falling back to "otros"), and shows the breakdown above the
-// built-in sidebar content. Every figure is the average per subagent of the
-// group: multiply by the session count for the group's total. Those totals are
-// additive with Context, not inclusive: Context is this session, Subagents is
-// everything it spawned.
+// built-in sidebar content, under a block for the viewed session itself, the
+// main agent. Every figure is the average per subagent of the group: multiply
+// by the session count for the group's total. Those totals are additive with
+// Context, not inclusive: Context is this session, Subagents is everything it
+// spawned.
 
 import { Plugin } from "@opencode/plugin/tui"
 import { createEffect, createSignal, onCleanup, Show } from "solid-js"
@@ -34,45 +35,98 @@ function SubagentUsage(context, props) {
   createEffect(() => tracker.select(props.sessionID))
   onCleanup(() => tracker.dispose())
 
-  return jsx(Show, {
-    get when() {
-      return ready() && usage().sessions > 0
-    },
-    get children() {
-      return jsxs("box", {
-        children: [
-          jsx("text", {
-            get fg() {
-              return context.theme.text.base
-            },
-            children: jsx("b", { children: "Subagents" }),
-          }),
-          jsx("box", {
-            get children() {
-              return usage().groups.flatMap((group) => {
-                const each = perSession(group)
-                const facts = [group.cost > 0 ? money.format(each.cost) : "", formatMinutes(each.minutes)]
-                const size = each.context === null ? "" : `${formatTokens(each.context)} `
-                return [
-                  jsx("text", {
-                    get fg() {
-                      return context.theme.text.muted
-                    },
-                    children: [`${group.sessions} ${group.name}`, ...facts.filter(Boolean)].join(" - "),
-                  }),
-                  jsx("text", {
-                    get fg() {
-                      return context.theme.text.muted
-                    },
-                    children: `  ${size}↓${formatTokens(each.read)} ↑${formatTokens(each.write)}`,
-                  }),
-                ]
-              })
-            },
-          }),
-        ],
-      })
-    },
+  return jsxs("box", {
+    children: [
+      jsx(Show, {
+        get when() {
+          return ready() && usage().main
+        },
+        get children() {
+          return jsxs("box", {
+            children: [
+              jsx("text", {
+                get fg() {
+                  return context.theme.text.base
+                },
+                children: jsx("b", { children: "Main agent" }),
+              }),
+              jsx("box", {
+                get children() {
+                  const main = usage().main
+                  const time = formatMinutes(main.minutes)
+                  return [
+                    ...(main.command
+                      ? [jsx("text", {
+                          get fg() {
+                            return context.theme.text.muted
+                          },
+                          children: `${main.command}`,
+                        })]
+                      : []),
+                    jsx("text", {
+                      get fg() {
+                        return context.theme.text.muted
+                      },
+                      children: `↓${formatTokens(main.read)} ↑${formatTokens(main.write)}${time ? ` - ${time}` : ""}`,
+                    }),
+                  ]
+                },
+              }),
+            ],
+          })
+        },
+      }),
+      // A blank line keeps the two blocks apart; it belongs to neither.
+      jsx(Show, {
+        get when() {
+          return ready() && usage().main && usage().sessions > 0
+        },
+        get children() {
+          return jsx("text", { children: " " })
+        },
+      }),
+      jsx(Show, {
+        get when() {
+          return ready() && usage().sessions > 0
+        },
+        get children() {
+          return jsxs("box", {
+            children: [
+              jsx("text", {
+                get fg() {
+                  return context.theme.text.base
+                },
+                children: jsx("b", { children: "Subagents" }),
+              }),
+              jsx("box", {
+                get children() {
+                  return usage().groups.flatMap((group) => {
+                    const each = perSession(group)
+                    const time = formatMinutes(each.minutes)
+                    const cost = group.cost > 0 ? ` - ${money.format(each.cost)}` : ""
+                    const size = each.context === null ? "" : `${formatTokens(each.context)} `
+                    return [
+                      jsx("text", {
+                        get fg() {
+                          return context.theme.text.muted
+                        },
+                        children: [`${group.sessions} ${group.name}`, time].filter(Boolean).join(" - "),
+                      }),
+                      jsx("text", {
+                        get fg() {
+                          return context.theme.text.muted
+                        },
+                        children: `  ${size}↓${formatTokens(each.read)} ↑${formatTokens(each.write)}${cost}`,
+                      }),
+                    ]
+                  })
+                },
+              }),
+            ],
+          })
+        },
+      }),
+    ],
   })
 }
 

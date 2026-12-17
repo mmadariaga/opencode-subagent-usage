@@ -141,6 +141,11 @@ export function classifierFor(windows = [], resolve = (name) => name) {
     .sort((a, b) => (a.time ?? 0) - (b.time ?? 0))
 
   return (session) => {
+    // An agent name says more about a subagent than the command that happened
+    // to be running, so agents keep their own groups and the command only
+    // names sessions with no agent of their own.
+    const agent = agentOf(session)
+    if (agent) return agent
     const explicit = explicitCommandOf(session)
     if (explicit) return resolve(explicit)
     const createdAt = session?.time?.created
@@ -155,7 +160,7 @@ export function classifierFor(windows = [], resolve = (name) => name) {
     } else if (sorted.length > 0) {
       return resolve(sorted[sorted.length - 1].name)
     }
-    return agentOf(session) || OTHER_GROUP
+    return OTHER_GROUP
   }
 }
 
@@ -298,10 +303,14 @@ async function loadUserMessages(context, sessionID, signal) {
     let cursor
     do {
       signal?.throwIfAborted()
-      const page = await list({ sessionID, type: "user", order: "asc", cursor }, { signal })
+      // The cursor carries the sort, and the server rejects it next to order,
+      // while the type filter has to be repeated. A cursor is only an anchor:
+      // one to go forward comes back even after the last page, which is empty.
+      const page = await list({ sessionID, type: "user", ...(cursor ? { cursor } : { order: "asc" }) }, { signal })
       signal?.throwIfAborted()
       if (Array.isArray(page?.data)) messages.push(...page.data)
-      cursor = page?.cursor?.next
+      const next = page?.cursor?.next
+      cursor = next && next !== cursor ? next : undefined
     } while (cursor)
     if (messages.length > 0) return messages
   }
@@ -379,6 +388,35 @@ export function trackUsage(context, update, reset) {
     return info
   }
 
+  // The viewed session itself, for the block shown above its subagents. It is
+  // a group of a single session, so every figure is its own; a session that
+  // cannot be read leaves the block out.
+  async function mainOf(signal) {
+    let record
+    const get = context.client?.session?.get
+    try {
+      record = typeof get === "function"
+        ? await get({ sessionID }, { signal })
+        : context.data?.session?.get?.(sessionID)
+    } catch (error) {
+      if (signal?.aborted) throw error
+    }
+    if (!record) return null
+    const info = await detailOf(record, signal)
+    return {
+      ...perSession({
+        sessions: 1,
+        cost: record.cost ?? 0,
+        read: readTokens(record.tokens),
+        write: writeTokens(record.tokens),
+        ...measuresOf(info),
+      }),
+      // The main agent runs the command invoked most recently in the session;
+      // a session that names one but shows no invocation falls back to that.
+      command: resolveCommandName(commands[commands.length - 1]?.name ?? explicitCommandOf(record), commandNames),
+    }
+  }
+
   function hasMessageSource() {
     return typeof context?.client?.message?.list === "function" ||
       typeof context?.data?.session?.message?.list === "function"
@@ -418,16 +456,11 @@ export function trackUsage(context, update, reset) {
       }
       const resolve = (name) => resolveCommandName(name, commandNames)
       const groupOf = classifierFor(commands, resolve)
-      const next = await walk(
-        context.client,
-        statusOf,
-        sessionID,
-        controller.signal,
-        new Set(),
-        groupOf,
-        detailOf,
-      )
-      if (!disposed && target === generation) update(next)
+      const [next, main] = await Promise.all([
+        walk(context.client, statusOf, sessionID, controller.signal, new Set(), groupOf, detailOf),
+        mainOf(controller.signal),
+      ])
+      if (!disposed && target === generation) update({ ...next, main })
     } catch {
       // Preserve the last good value; do not turn an API failure into zero usage.
       controller.abort()

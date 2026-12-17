@@ -9,25 +9,35 @@ Changes from upstream:
 - Support OpenCode V2
   ([JLegends/opencode-subagent-usage#2](https://github.com/JLegends/opencode-subagent-usage/pull/2))
 - Per-subagent averages instead of group totals, plus the context size and the
-  running time of each subagent group (see [What it shows](#what-it-shows))
+  running time of each subagent group, and a Main agent block for the viewed
+  session (see [What it shows](#what-it-shows))
+- Subagents are grouped by their agent even when a command was running; the
+  command is shown in the Main agent block instead
+- Fixed reading the session's user messages page by page. On OpenCode 2.5 the
+  lookup failed on the second page, which silently disabled command detection
 
 The npm package is still upstream's V1 release, so install this fork from a
 local checkout (see [Development](#development)).
 
 A TUI sidebar widget for [opencode](https://opencode.ai) that shows the cost,
 token usage, context size, and running time of the **subagent (child) sessions**
-a session spawned, averaged per subagent.
+a session spawned, averaged per subagent, next to the tokens, running time, and
+command of the session itself.
 
 opencode's built-in **Context** block only reports the session it is attached to.
 Anything a subagent spends never appears there, so on subagent-heavy work the
 number you see can be a small fraction of what was actually billed.
 
 ```
+Main agent                 <- this plugin
+sai-build
+↓8.7M ↑142.5k - 96 min
+
 Subagents                  <- this plugin
-10 sai-explore - $0.12 - 14 min
-  96.4k ↓1.99M ↑18.3k
 8 budget-explorer - 3 min
   73.5k ↓425k ↑10k
+2 sai-2-design-worker - 14 min
+  96.4k ↓1.99M ↑18.3k - $0.12
 1 otros
   ↓500k ↑12k
 Context                    <- built-in
@@ -36,10 +46,9 @@ Context                    <- built-in
 $0.90 spent
 ```
 
-In that example the session's real total was about $1.20 more than Context
-(the ten `sai-explore` subagents at $0.12 each). Real numbers vary with how
-much a workflow fans out; the point is that the difference is invisible without
-this.
+In that example the subagents cost about $0.24 in total (two design workers at
+$0.12 each), none of which Context shows. Real numbers vary with how much a
+workflow fans out; the point is that the difference is invisible without this.
 
 ## Install
 
@@ -69,27 +78,51 @@ version `0.1.1` if you still run OpenCode V1.
 
 ## What it shows
 
-Usage is grouped into two lines per subcommand or agent:
+Two blocks are shown. **Main agent** is the session being viewed:
 
 ```text
-<sessions> <name> - [$cost] - [<time> min]
-  [<context>] ↓<read> ↑<write>
+Main agent
+[<command>]
+↓<read> ↑<write> - [<time> min]
 ```
+
+- **command** - the slash command invoked most recently in the session, resolved
+  against the location's available commands. Its line is left out when the
+  session has run none.
+- **read** (`↓`) - the session's own input plus cache read tokens.
+- **write** (`↑`) - the session's own output, reasoning, and cache write tokens.
+- **time** - minutes between the session's first and last message, in whole
+  minutes, left out until the session has messages.
+
+These are the session's own figures, not averages, and they start at the margin
+while the subagent lines are indented. The block is hidden when the session
+cannot be read.
+
+A blank line below it separates it from **Subagents**, which breaks the child
+sessions down and hides itself when a session has none. Its usage is grouped
+into two lines per agent or subcommand:
+
+```text
+<sessions> <name> - [<time> min]
+  [<context>] ↓<read> ↑<write> - [$cost]
+``
 
 Every figure is an **average per subagent** of the group: the group's total
 divided by the number of sessions in it. In the example above, a typical
-`sai-explore` subagent reached a context of about 96 thousand tokens, read
-1.99M, wrote 18.3k, cost $0.12, and ran 14 minutes. Multiply any figure by
+`sai-2-design-worker` subagent reached a context of about 96 thousand tokens,
+read 1.99M, wrote 18.3k, cost $0.12, and ran 14 minutes. Multiply any figure by
 the session count for the group's total.
 
-- **command groups** - child sessions created during an invoked slash command
-  are grouped under that command's name (for example `10 sai-explore`).
+- **agent groups** - child sessions are grouped by their `agent` name (or an
+  `@agent subagent` title). The agent wins even when a slash command was running
+  in the session when the subagent started, so a workflow's workers keep a row
+  each instead of collapsing into one row for the command.
+- **command groups** - a child session with no agent of its own is grouped
+  under the slash command it names or that was invoked when it was created.
   Commands are detected from `command.executed` events and from user-message
   command envelopes/metadata; the command name is resolved against the
-  location's available commands.
-- **agent groups** - when no command applies, child sessions are grouped by
-  their `agent` name (or an `@agent subagent` title). Sessions with nothing
-  identifying them go to `otros`.
+  location's available commands. Sessions with nothing identifying them go to
+  `otros`.
 - **sessions** - number of child sessions in the group, counted recursively
   (subagents and any subagents they spawned).
 - **context** (`k`, `M`) - the size of the conversation as the model last
@@ -99,8 +132,8 @@ the session count for the group's total.
   did.
 - **read** (`↓`) - averaged input plus cache read tokens.
 - **write** (`↑`) - averaged output, reasoning, and cache write tokens.
-- **spent** - averaged `cost` of the group, shown on the first line only when
-  it is not `$0.00`.
+- **spent** - averaged `cost` of the group, appended to the tokens line only
+  when it is not `$0.00`.
 - **time** - minutes between the subagent's first and last message, in whole
   minutes (`<1 min` below one minute), averaged over the group.
 - **tokens** - formatted compactly with `k` for thousands and `M` for
@@ -121,18 +154,20 @@ token number can look much larger than the raw conversation size.
 
 ## How it works
 
-For the session currently displayed in the sidebar, it reads the session's user
-messages (and listens for `command.executed`) to locate command invocations,
-then calls `client.session.list({ parentID: sessionID })`, follows every
-pagination cursor, sums each child's `cost` and `tokens` into its command or
-agent group, then recurses into each child. For every child it also reads three
-single messages - the first, the last, and the last assistant step - to derive
-its running time and context size. Those reads are repeated on every poll only
-while a subagent is running; once it stops they repeat only if its record
-changes. Data refreshes every 2 seconds and
-on V2 `session.created`, `session.deleted`, `session.usage.updated`, and
-`session.status.updated` events. A `seen` set guards against cycles and double
-counting.
+For the session currently displayed in the sidebar, it first reads that
+session's own record (`client.session.get`) and its first and last message for
+the Main agent block. It also reads the session's user messages page by page,
+asking for the first page by order and the next ones by cursor (and listens
+for `command.executed`) to locate command invocations, then calls
+`client.session.list({ parentID: sessionID })`, follows every pagination
+cursor, sums each child's `cost` and `tokens` into its command or agent group,
+then recurses into each child. For every child it also reads three single
+messages - the first, the last, and the last assistant step - to derive its
+running time and context size. Message reads are repeated on every poll only
+while the session or subagent is running; once it stops they repeat only if its
+record changes. Data refreshes every 2 seconds and on V2 `session.created`,
+`session.deleted`, `session.usage.updated`, and `session.status.updated`
+events. A `seen` set guards against cycles and double counting.
 
 No network calls are made beyond OpenCode's own API client, using the connected
 server (local or remote). Nothing is written to disk by this plugin, and no
