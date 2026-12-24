@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, MainRow } from '../types'
-import { formatMinutes, formatTokens, groupsOf, readOf, rowOf, writeOf } from './usage'
+import { engineOf, formatMinutes, formatTokens, groupsOf, readOf, rowOf, writeOf } from './usage'
 
 const PANE = 'subagent-usage'
 const POLL_MS = 2000
@@ -10,7 +10,7 @@ const POLL_MS = 2000
 const COLUMNS = 40
 
 const NO_AGENTS: Record<string, AgentRow> = {}
-const NO_MAIN: MainRow = { command: '', read: 0, write: 0, cost: 0, context: null, firstAt: null, lastAt: null, isBusy: false }
+const NO_MAIN: MainRow = { command: '', model: '', effort: '', read: 0, write: 0, cost: 0, context: null, firstAt: null, lastAt: null, isBusy: false }
 
 const agents = atom({ plugin: 'subagent-usage', key: 'agents' } as const, NO_AGENTS, {
   shape: 'agents-1',
@@ -82,6 +82,19 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // The main loop's model and effort are only told by its requests.
+  on('turn.step', async function* ($, e, next) {
+    if (e.agentId === undefined) {
+      const effort = String(e.effort ?? '')
+      const self = await read($, main)
+      if (self.model !== e.model || self.effort !== effort) {
+        await update($, main, row => ({ ...row, model: e.model, effort }), { lasts: 'transcript' })
+      }
+    }
+
+    return yield* next(e)
+  })
+
   on('turn.complete', async ($, e, next) => {
     const { usage } = e
     if (e.agentId === undefined) {
@@ -113,6 +126,7 @@ export const register: Register = on => {
       self.command,
       self.firstAt !== null && self.lastAt !== null ? formatMinutes((self.lastAt - self.firstAt) / 60_000) : '',
     ].filter(Boolean)
+    const engine = engineOf(self.model, self.effort)
 
     const mainSize = self.context ? `${formatTokens(self.context)} ` : ''
     const mainCost = self.cost > 0 ? ` - $${self.cost.toFixed(2)}` : ''
@@ -121,6 +135,7 @@ export const register: Register = on => {
       <Box flexDirection="column" paddingLeft={2}>
         <Text bold>Main agent</Text>
         {facts.length > 0 && <Text dimColor>{facts.join(' - ')}</Text>}
+        {engine !== '' && <Text dimColor>{engine}</Text>}
         <Text dimColor>{`${mainSize}↓${formatTokens(self.read)} ↑${formatTokens(self.write)}${mainCost}`}</Text>
         {groups.length > 0 && <Text> </Text>}
         {groups.length > 0 && <Text bold>Subagents</Text>}
@@ -131,6 +146,7 @@ export const register: Register = on => {
           return (
             <Box flexDirection="column">
               <Text dimColor>{`${group.sessions} ${group.name} - ${formatMinutes(group.minutes)}`}</Text>
+              {group.engines !== '' && <Text dimColor>{`  ${group.engines}`}</Text>}
               <Text dimColor>{`  ${size}↓${formatTokens(group.read)} ↑${formatTokens(group.write)}${cost}`}</Text>
             </Box>
           )

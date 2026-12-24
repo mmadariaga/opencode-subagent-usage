@@ -37,7 +37,7 @@ const agent = (id: string, usd: number) => ({
   hasRow: true,
   usage: [usage],
   cost: { usd },
-  lastRequest: { at: 120_000, model: 'claude-test' },
+  lastRequest: { at: 120_000, model: 'claude-haiku-5-5-20261001', effort: 'low' as const },
 })
 
 test('the pane averages the subagents of a type and totals the main agent', async ($, on) => {
@@ -54,6 +54,7 @@ test('the pane averages the subagents of a type and totals the main agent', asyn
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect(await ui.find({ type: 'Text', text: /2 Explore - 2 min/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /^  haiku-5\.5 low$/ })).toBeDefined()
     expect((await ui.find({ type: 'Text', text: /20k/ }))?.text).toBe('  20k ↓10k ↑500 - $0.20')
     expect(await ui.find({ type: 'Text', text: /^50k ↓10k ↑500 - \$0\.60$/ })).toBeDefined()
     await ui.unmount()

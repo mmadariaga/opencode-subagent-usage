@@ -26,13 +26,17 @@ enough to seat it.
 ```text
 Main agent
 sai-build - 96 min
+opus-5.6 high
 112k ↓8.7M ↑142.5k - $4.10
 
 Subagents
 8 budget-explorer - 3 min
+  haiku-5.5 low
   73.5k ↓425k ↑10k - $0.08
 ```
 
+- The model and effort are those of the last request; a group that ran on
+  several lists each one.
 - `↓` is input plus cache reads; `↑` is output plus cache writes.
 - Subagent figures are averages per subagent of the type, nested ones included.
 - Context is the engine's `tokenCount`: the last request's input plus all the

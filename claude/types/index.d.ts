@@ -1,5 +1,7 @@
 export type AgentRow = {
   type: string
+  model: string
+  effort: string
   startTime: number
   endTime: number
   read: number
@@ -10,6 +12,8 @@ export type AgentRow = {
 
 export type MainRow = {
   command: string
+  model: string
+  effort: string
   read: number
   write: number
   cost: number

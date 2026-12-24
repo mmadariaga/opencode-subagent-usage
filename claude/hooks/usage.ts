@@ -4,6 +4,7 @@ import type { AgentRow } from '../types'
 
 export type Group = {
   name: string
+  engines: string
   sessions: number
   read: number
   write: number
@@ -18,6 +19,11 @@ export const writeOf = (usage: TurnUsage) => usage.output_tokens + usage.cache_c
 
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
 
+// The model as `/model` names it, without the vendor prefix and release date, then
+// the effort where the request carried one.
+export const engineOf = (model = '', effort = '') =>
+  [model.replace(/^claude-/, '').replace(/-\d{8}/, '').replace(/-(\d+)-(\d+)/, '-$1.$2'), effort].filter(Boolean).join(' ')
+
 // An agent that stopped keeps the end time it had; the engine holds no end time,
 // so one first seen already stopped ends at its last request.
 export function rowOf(agent: AgentInfo, previous: AgentRow | undefined, now: number): AgentRow {
@@ -26,6 +32,8 @@ export function rowOf(agent: AgentInfo, previous: AgentRow | undefined, now: num
 
   return {
     type: agent.type,
+    model: agent.lastRequest?.model ?? agent.model ?? previous?.model ?? '',
+    effort: String(agent.lastRequest?.effort ?? agent.effort ?? previous?.effort ?? ''),
     startTime: previous?.startTime ?? agent.startTime,
     endTime: isRunning ? now : (previous?.endTime ?? agent.lastRequest?.at ?? agent.startTime),
     read: usage.length ? sum(usage.map(readOf)) : (previous?.read ?? 0),
@@ -49,6 +57,8 @@ export function groupsOf(rows: AgentRow[]): Group[] {
 
       return {
         name,
+        // A group whose subagents ran on different models lists each of them.
+        engines: [...new Set(list.map(row => engineOf(row.model, row.effort)).filter(Boolean))].join(', '),
         sessions: list.length,
         read: average(list.map(row => row.read)),
         write: average(list.map(row => row.write)),
