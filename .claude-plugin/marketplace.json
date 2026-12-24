@@ -1,0 +1,11 @@
+{
+  "name": "subagent-usage",
+  "owner": { "name": "flmn" },
+  "plugins": [
+    {
+      "name": "subagent-usage",
+      "source": "./claude",
+      "description": "Pane with the tokens, context, cost and running time of subagents"
+    }
+  ]
+}

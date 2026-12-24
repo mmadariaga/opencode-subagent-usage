@@ -1,0 +1,6 @@
+{
+  "name": "subagent-usage",
+  "version": "0.1.0",
+  "description": "Pane with the tokens, context, cost and running time of subagents, averaged per agent type",
+  "types": "./types/index.d.ts"
+}
